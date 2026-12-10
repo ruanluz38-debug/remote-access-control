@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote Access Control — Painel</title>
+<style>
+  :root { --bg:#0f1117; --card:#181b24; --line:#262a36; --tx:#e7e9ef; --mut:#8b90a0; --ac:#4f8cff; --ok:#2ecc71; --bad:#ff4d5e; --warn:#ffb020; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--tx); }
+  header { display:flex; align-items:center; gap:12px; padding:14px 20px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:2; }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  .pill { font-size:12px; padding:3px 10px; border-radius:99px; background:var(--line); color:var(--mut); }
+  .pill.on { background:#123d27; color:var(--ok); }
+  main { max-width:1200px; margin:0 auto; padding:20px; display:grid; gap:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  h2 { font-size:14px; margin:0 0 12px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
+  input { background:#0c0e13; border:1px solid var(--line); color:var(--tx); border-radius:10px; padding:11px 12px; font-size:15px; width:100%; }
+  button { background:var(--ac); color:#fff; border:0; border-radius:10px; padding:10px 14px; font-size:14px; cursor:pointer; font-weight:600; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.ghost { background:var(--line); color:var(--tx); }
+  button.danger { background:var(--bad); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .stack { display:grid; gap:10px; }
+  #devices { display:grid; gap:16px; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); }
+  .dev h3 { margin:0; font-size:17px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--mut); display:inline-block; }
+  .dot.on { background:var(--ok); box-shadow:0 0 8px var(--ok); }
+  .meta { color:var(--mut); font-size:13px; margin:4px 0 12px; }
+  .live { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; min-height:22px; }
+  .tag { font-size:12px; padding:3px 8px; border-radius:6px; font-weight:700; }
+  .tag.cam { background:#4a1219; color:#ff8a95; } .tag.mic { background:#4a3510; color:var(--warn); } .tag.wait { background:#1d2a4a; color:#9bbcff; }
+  .view { position:relative; background:#000; border-radius:10px; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:13px; overflow:hidden; margin-bottom:10px; }
+  .view video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:none; }
+  .view.on video { display:block; }
+  .view .stat { position:absolute; left:8px; bottom:8px; font-size:11px; background:#000a; padding:2px 6px; border-radius:4px; display:none; }
+  .view.on .stat { display:block; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); }
+  th { color:var(--mut); font-weight:500; }
+  #login { max-width:420px; margin:10vh auto; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--bad); padding:10px 16px; border-radius:10px; display:none; z-index:9; max-width:90vw; }
+  .hist-wrap { max-height:420px; overflow:auto; }
+</style>
+</head>
+<body>
+<div id="login" class="card" style="display:none">
+  <h2>Remote Access Control</h2>
+  <p class="meta">Painel de administrador</p>
+  <form id="loginForm" class="stack">
+    <label class="meta" style="margin:0">Servidor de sinalização</label>
+    <input id="srv" placeholder="https://seu-servidor.onrender.com" autocomplete="url">
+    <label class="meta" style="margin:0">Senha de administrador</label>
+    <input id="pwd" type="password" placeholder="Senha" autocomplete="current-password">
+    <button>Entrar</button>
+  </form>
+</div>
+
+<div id="app" style="display:none">
+  <header>
+    <h1>Remote Access Control</h1>
+    <span id="conn" class="pill">desconectado</span>
+    <button class="ghost" id="logout">Sair</button>
+  </header>
+  <main>
+    <section class="card">
+      <h2>Parear novo celular</h2>
+      <p class="meta">No app, conecte ao servidor e digite aqui o código exibido no celular.</p>
+      <form id="pairForm" class="row">
+        <input id="code" maxlength="6" placeholder="CÓDIGO" style="text-transform:uppercase;letter-spacing:.2em;width:170px">
+        <button>Parear</button>
+      </form>
+    </section>
+    <section>
+      <h2>Dispositivos pareados</h2>
+      <div id="devices"></div>
+      <p id="empty" class="meta">Nenhum dispositivo pareado.</p>
+    </section>
+    <section class="card">
+      <h2>Histórico de acessos e autorizações</h2>
+      <div class="hist-wrap"><table><thead><tr><th>Data/hora</th><th>Dispositivo</th><th>Evento</th><th>Recurso</th><th>Por</th></tr></thead><tbody id="hist"></tbody></table></div>
+    </section>
+  </main>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const KIND = { front: 'Câmera frontal', back: 'Câmera traseira', mic: 'Microfone', camera: 'Câmera' };
+const qs = new URLSearchParams(location.search);
+let server = (qs.get('server') || localStorage.getItem('rac_srv') || '').replace(/\/+$/, '');
+let session = localStorage.getItem('rac_s');
+let ws, iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+const pcs = {}; // `${deviceId}:${stream}` -> RTCPeerConnection
+
+function toast(m) { const t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 4000); }
+function showLogin() { $('#srv').value = server; $('#login').style.display = 'block'; $('#app').style.display = 'none'; }
+function showApp() { $('#login').style.display = 'none'; $('#app').style.display = 'block'; }
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+$('#loginForm').onsubmit = async (e) => {
+  e.preventDefault();
+  server = $('#srv').value.trim().replace(/\/+$/, '');
+  if (!/^https:\/\//.test(server) && !/^http:\/\/localhost/.test(server)) return toast('Use um endereço https://');
+  try {
+    const r = await fetch(server + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#pwd').value }) });
+    const j = await r.json();
+    if (!r.ok) return toast(j.error || 'Falha no login');
+    session = j.session;
+    localStorage.setItem('rac_s', session); localStorage.setItem('rac_srv', server);
+    $('#pwd').value = ''; connect();
+  } catch { toast('Servidor indisponível. Se estiver no plano grátis do Render, aguarde ~50s e tente de novo.'); }
+};
+$('#logout').onclick = () => { localStorage.removeItem('rac_s'); session = null; ws && ws.close(); Object.keys(pcs).forEach(closePc); showLogin(); };
+$('#pairForm').onsubmit = (e) => { e.preventDefault(); sendMsg({ type: 'pair', code: $('#code').value }); $('#code').value = ''; };
+
+function sendMsg(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); else toast('Sem conexão com o servidor'); }
+
+function connect() {
+  if (!session || !server) return showLogin();
+  showApp();
+  ws = new WebSocket(server.replace(/^http/, 'ws') + '/ws/panel?s=' + encodeURIComponent(session));
+  let opened = false;
+  ws.onopen = () => { opened = true; $('#conn').textContent = 'conectado'; $('#conn').classList.add('on'); };
+  ws.onclose = () => {
+    $('#conn').textContent = 'desconectado'; $('#conn').classList.remove('on');
+    Object.keys(pcs).forEach(closePc);
+    if (!opened) { localStorage.removeItem('rac_s'); session = null; return showLogin(); }
+    if (session) setTimeout(connect, 2000);
+  };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'init') iceServers = m.iceServers;
+    else if (m.type === 'devices') renderDevices(m.devices);
+    else if (m.type === 'history') { $('#hist').innerHTML = ''; m.history.slice().reverse().forEach(addHist); }
+    else if (m.type === 'history_entry') addHist(m.entry);
+    else if (m.type === 'signal') onSignal(m);
+    else if (m.type === 'error') toast(m.message);
+  };
+}
+
+// ---------- WebRTC (recebe; o celular é quem envia) ----------
+async function onSignal({ deviceId, stream, data }) {
+  const key = deviceId + ':' + stream;
+  if (data.type === 'offer') {
+    closePc(key);
+    const pc = new RTCPeerConnection({ iceServers });
+    pcs[key] = pc;
+    pc.onicecandidate = (e) => e.candidate && sendMsg({ type: 'signal', deviceId, stream, data: {
+      type: 'candidate', candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex } });
+    pc.ontrack = (e) => {
+      const card = document.querySelector(`[data-id="${deviceId}"]`); if (!card) return;
+      const ms = e.streams[0] || new MediaStream([e.track]);
+      if (stream === 'camera') {
+        const v = card.querySelector('video'); v.srcObject = ms; v.play().catch(() => {});
+        card.querySelector('.view').classList.add('on');
+        watchStats(key, pc, card.querySelector('.stat'));
+      } else {
+        const a = card.querySelector('audio'); a.srcObject = ms; a.play().catch(() => toast('Toque na página para liberar o áudio'));
+      }
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed') toast('Conexão de mídia falhou. Configure um servidor TURN (veja o README).');
+    };
+    await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+    const ans = await pc.createAnswer();
+    await pc.setLocalDescription(ans);
+    sendMsg({ type: 'signal', deviceId, stream, data: { type: 'answer', sdp: ans.sdp } });
+  } else if (data.type === 'candidate' && pcs[key]) {
+    try { await pcs[key].addIceCandidate({ candidate: data.candidate, sdpMid: data.sdpMid, sdpMLineIndex: data.sdpMLineIndex }); } catch {}
+  }
+}
+function closePc(key) {
+  const pc = pcs[key]; if (!pc) return;
+  clearInterval(pc._stats); pc.close(); delete pcs[key];
+  const [id, stream] = key.split(':');
+  const card = document.querySelector(`[data-id="${id}"]`); if (!card) return;
+  if (stream === 'camera') { card.querySelector('video').srcObject = null; card.querySelector('.view').classList.remove('on'); }
+  else card.querySelector('audio').srcObject = null;
+}
+function watchStats(key, pc, el) {
+  let lastBytes = 0, lastTs = 0;
+  pc._stats = setInterval(async () => {
+    (await pc.getStats()).forEach((r) => {
+      if (r.type === 'inbound-rtp' && r.kind === 'video') {
+        const kbps = lastTs ? Math.round((r.bytesReceived - lastBytes) * 8 / (r.timestamp - lastTs)) : 0;
+        lastBytes = r.bytesReceived; lastTs = r.timestamp;
+        el.textContent = `${r.frameWidth || '?'}×${r.frameHeight || '?'} · ${Math.round(r.framesPerSecond || 0)} fps · ${kbps} kbps`;
+      }
+    });
+  }, 1000);
+}
+
+// ---------- UI ----------
+function renderDevices(list) {
+  const box = $('#devices');
+  $('#empty').style.display = list.length ? 'none' : 'block';
+  const ids = new Set(list.map((d) => d.id));
+  [...box.children].forEach((c) => { if (!ids.has(c.dataset.id)) { closePc(c.dataset.id + ':camera'); closePc(c.dataset.id + ':mic'); c.remove(); } });
+  for (const d of list) {
+    let c = box.querySelector(`[data-id="${d.id}"]`);
+    if (!c) {
+      c = document.createElement('div'); c.className = 'card dev'; c.dataset.id = d.id;
+      c.innerHTML = `
+        <div class="row"><span class="dot"></span><h3></h3></div>
+        <div class="meta"></div>
+        <div class="live"></div>
+        <div class="view"><span class="ph">Sem transmissão</span><video autoplay playsinline muted></video><span class="stat"></span></div>
+        <audio autoplay></audio>
+        <div class="row">
+          <button data-k="front">📷 Frontal</button>
+          <button data-k="back">📷 Traseira</button>
+          <button data-k="mic">🎙 Microfone</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="ghost" data-stop="camera">⏹ Parar câmera</button>
+          <button class="ghost" data-stop="mic">⏹ Parar áudio</button>
+          <button class="ghost" data-fs>⛶ Tela cheia</button>
+          <button class="danger" data-revoke>Revogar</button>
+        </div>`;
+      c.querySelectorAll('[data-k]').forEach((b) => b.onclick = () => sendMsg({ type: 'request', deviceId: d.id, kind: b.dataset.k }));
+      c.querySelectorAll('[data-stop]').forEach((b) => b.onclick = () => sendMsg({ type: 'stop', deviceId: d.id, kind: b.dataset.stop }));
+      c.querySelector('[data-fs]').onclick = () => { const v = c.querySelector('video'); (v.requestFullscreen || v.webkitEnterFullscreen)?.call(v); };
+      c.querySelector('[data-revoke]').onclick = () => { if (confirm('Revogar este dispositivo? Ele precisará ser pareado de novo.')) sendMsg({ type: 'revoke', deviceId: d.id }); };
+      box.appendChild(c);
+    }
+    c.querySelector('h3').textContent = d.name;
+    c.querySelector('.dot').classList.toggle('on', d.online);
+    c.querySelector('.meta').textContent = d.online ? 'Online' : 'Offline — visto por último ' + (d.lastSeen ? new Date(d.lastSeen).toLocaleString('pt-BR') : '—');
+    const tags = [];
+    if (d.state.camera) tags.push(`<span class="tag cam">● ${KIND[d.state.camera]} ATIVA</span>`);
+    if (d.state.mic) tags.push(`<span class="tag mic">● Microfone ATIVO</span>`);
+    d.pending.forEach((k) => tags.push(`<span class="tag wait">Aguardando autorização: ${KIND[k]}</span>`));
+    c.querySelector('.live').innerHTML = tags.join('');
+    const busy = !d.online || d.pending.length > 0;
+    c.querySelectorAll('[data-k]').forEach((b) => b.disabled = busy);
+    c.querySelector('[data-stop="camera"]').disabled = !d.state.camera;
+    c.querySelector('[data-stop="mic"]').disabled = !d.state.mic;
+    c.querySelector('[data-fs]').disabled = !d.state.camera;
+    if (!d.state.camera) closePc(d.id + ':camera');
+    if (!d.state.mic) closePc(d.id + ':mic');
+  }
+}
+
+function addHist(e) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${new Date(e.ts).toLocaleString('pt-BR')}</td><td>${esc(e.deviceName)}</td><td>${esc(e.event)}</td><td>${esc(KIND[e.kind] || '')}</td><td>${esc(e.by || '')}</td>`;
+  $('#hist').prepend(tr);
+}
+
+connect();
+</script>
+</body>
+</html>

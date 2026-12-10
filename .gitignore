@@ -1,0 +1,6 @@
+node_modules/
+data.json
+.gradle/
+build/
+local.properties
+.idea/
