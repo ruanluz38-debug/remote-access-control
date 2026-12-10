@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     companion object { @Volatile var inForeground = false }
+    private var lastShownReq: String? = null
 
     private lateinit var prefs: Prefs
     private lateinit var url: EditText
@@ -136,7 +137,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume(); inForeground = true
         // Se uma solicitação chegou enquanto o app estava em segundo plano, mostra a tela de autorização
-        ConnectionService.state.value.pending?.let {
+        ConnectionService.state.value.pending?.takeIf { it.id != lastShownReq }?.let {
+            lastShownReq = it.id
             startActivity(Intent(this, ConsentActivity::class.java).putExtra(ConnectionService.EXTRA_REQ, it.id))
         }
     }

@@ -28,10 +28,10 @@ import org.webrtc.audio.JavaAudioDeviceModule
 /** Fábrica WebRTC única para o app. */
 object Rtc {
     val egl: EglBase by lazy { EglBase.create() }
-    private var factory: PeerConnectionFactory? = null
+    private var cached: PeerConnectionFactory? = null
 
     fun factory(ctx: Context): PeerConnectionFactory {
-        factory?.let { return it }
+        cached?.let { return it }
         val app = ctx.applicationContext
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())
         val adm = JavaAudioDeviceModule.builder(app)
@@ -43,7 +43,7 @@ object Rtc {
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
-            .also { factory = it }
+            .also { cached = it }
     }
 
     fun iceServers(arr: JSONArray?): List<PeerConnection.IceServer> {

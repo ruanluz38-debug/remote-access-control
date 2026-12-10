@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Escudo -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,24 L78,33 L78,52 C78,67 67.5,79 54,84 C40.5,79 30,67 30,52 L30,33 Z"/>
+    <!-- Corpo da câmera -->
+    <path android:fillColor="#1E3A8A"
+        android:pathData="M41,47 L47,47 L49.5,43 L58.5,43 L61,47 L67,47 C68.1,47 69,47.9 69,49 L69,64 C69,65.1 68.1,66 67,66 L41,66 C39.9,66 39,65.1 39,64 L39,49 C39,47.9 39.9,47 41,47 Z"/>
+    <!-- Lente -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,50 A6.5,6.5 0 1,1 53.99,50 Z"/>
+    <path android:fillColor="#22C55E"
+        android:pathData="M54,53 A3.5,3.5 0 1,1 53.99,53 Z"/>
+</vector>
