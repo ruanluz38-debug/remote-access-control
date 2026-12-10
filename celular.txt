@@ -1,0 +1,8 @@
+[celular] APK instalado
+[celular] Conectar tocado
+[celular] código de pareamento: 8QNL5M
+[celular] painel pediu a tela
+[celular] Permitir tocado
+[celular] Confirmado no diálogo do Android
+[celular] painel confirmou vídeo chegando
+[celular] fim: OK

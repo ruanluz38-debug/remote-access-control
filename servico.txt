@@ -1,0 +1,6 @@
+    isForeground=true foregroundId=1 types=40000000 foregroundNoti=Notification(channel=status shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x6a color=0x00000000 actions=1 vis=PRIVATE)
+0|com.rac.remoteaccess|1|null|10192
+0|com.rac.remoteaccess|2147483647|ranker_group|10192|ranker_group
+-1|android|55|null|1000
+-1|android|2147483647|ranker_group|1000|ranker_group
+-1|android|19|null|1000

@@ -1,0 +1,43 @@
+{
+  "steps": [
+    "login ok",
+    "pareado com código 8QNL5M",
+    "tela solicitada",
+    "recebendo tela ao vivo: {\"stats\":{\"w\":320,\"h\":640,\"fps\":0,\"decoded\":21,\"rtt\":7,\"kbps\":0,\"loss\":0},\"video\":{\"w\":320,\"h\":640},\"ui\":[\"Celular_de_teste\",\"🔴 Transmitindo ao vivo\",\"Conectada (criptografada)\",\"Boa\",\"320×640 · tela parada\",\"0 kbps · 7 ms · perda 0.0%\"]}",
+    "continua recebendo: quadros decodificados = 68",
+    "sessão encerrada pelo painel",
+    "OK"
+  ],
+  "streaming": {
+    "stats": {
+      "w": 320,
+      "h": 640,
+      "fps": 0,
+      "decoded": 21,
+      "rtt": 7,
+      "kbps": 0,
+      "loss": 0
+    },
+    "video": {
+      "w": 320,
+      "h": 640
+    },
+    "ui": [
+      "Celular_de_teste",
+      "🔴 Transmitindo ao vivo",
+      "Conectada (criptografada)",
+      "Boa",
+      "320×640 · tela parada",
+      "0 kbps · 7 ms · perda 0.0%"
+    ]
+  },
+  "framesBeforeMove": 21,
+  "framesAfterMove": 68,
+  "history": [
+    "10/12/2026, 18:00:19 | Celular_de_teste | interrompido | Tela | painel",
+    "10/12/2026, 18:00:02 | Celular_de_teste | aceito | Tela | ",
+    "10/12/2026, 17:59:51 | Celular_de_teste | solicitado | Tela | ",
+    "10/12/2026, 17:59:51 | Celular_de_teste | pareado |  | "
+  ],
+  "ok": true
+}

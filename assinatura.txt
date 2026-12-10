@@ -1,0 +1,18 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+V2 Signer: certificate DN: CN=Remote Access Control, O=Ruan Cunha da Luz, L=Parana, C=BR
+V2 Signer: certificate SHA-256 digest: dd6c66850ce4e188b0c600ac30a3f2491e8ad90fecfed57a76961090504f911f
+V2 Signer: certificate SHA-1 digest: 9bdd0bc8866725f665fadaac7f5614c902b0eb3a
+V2 Signer: certificate MD5 digest: 1195c353dfc5bd0e2a8f9c034afc8925
+V2 Signer: key algorithm: RSA
+V2 Signer: key size (bits): 4096
+V2 Signer: public key SHA-256 digest: 567562180ac1afefc55d67a344a7691a0b327c86bc8993e958f4457075018382
+V2 Signer: public key SHA-1 digest: bd0da78328786ff931dd91272e85ddc89e4a4e5d
+V2 Signer: public key MD5 digest: 6a2303690e2d17755b87d5cf603918cb

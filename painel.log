@@ -1,0 +1,7 @@
+[painel] login ok
+[painel] pareado com código 8QNL5M
+[painel] tela solicitada
+[painel] recebendo tela ao vivo: {"stats":{"w":320,"h":640,"fps":0,"decoded":21,"rtt":7,"kbps":0,"loss":0},"video":{"w":320,"h":640},"ui":["Celular_de_teste","🔴 Transmitindo ao vivo","Conectada (criptografada)","Boa","320×640 · tela parada","0 kbps · 7 ms · perda 0.0%"]}
+[painel] continua recebendo: quadros decodificados = 68
+[painel] sessão encerrada pelo painel
+[painel] OK
