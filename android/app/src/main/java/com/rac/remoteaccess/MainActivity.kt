@@ -9,7 +9,12 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.graphics.drawable.GradientDrawable
+import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -39,6 +44,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stopMic: Button
     private lateinit var stopScreen: Button
     private lateinit var logView: TextView
+    private lateinit var dot: View
+    private lateinit var dotTip: TextView
+    private val hideTip = Runnable { if (::dotTip.isInitialized) dotTip.visibility = View.GONE }
 
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -91,7 +99,45 @@ class MainActivity : AppCompatActivity() {
         logView = TextView(this).apply { typeface = Typeface.MONOSPACE; textSize = 12f }
         root.addView(logView)
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        // Indicador compacto (ponto verde) no canto superior direito, só durante o compartilhamento de tela
+        val d = resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        dot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(Color.parseColor("#2ECC71")); setStroke(dp(2), Color.WHITE)
+            }
+            visibility = View.GONE
+            contentDescription = "Tela compartilhada — transmissão ativa"
+            elevation = dp(4).toFloat()
+        }
+        dotTip = TextView(this).apply {
+            text = "Tela compartilhada — transmissão ativa"
+            textSize = 12f; setTextColor(Color.WHITE)
+            background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.parseColor("#E6222222")) }
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.GONE; elevation = dp(4).toFloat()
+        }
+        val overlay = FrameLayout(this)
+        overlay.addView(ScrollView(this).apply { addView(root) },
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val dotLp = FrameLayout.LayoutParams(dp(14), dp(14), Gravity.TOP or Gravity.END)
+        val tipLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
+        overlay.addView(dot, dotLp)
+        overlay.addView(dotTip, tipLp)
+        ViewCompat.setOnApplyWindowInsetsListener(overlay) { _, ins ->
+            val b = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            dotLp.setMargins(0, b.top + dp(10), b.right + dp(12), 0)
+            tipLp.setMargins(dp(12), b.top + dp(32), b.right + dp(12), 0)
+            dot.layoutParams = dotLp; dotTip.layoutParams = tipLp
+            WindowInsetsCompat.CONSUMED
+        }
+        dot.setOnClickListener {
+            dotTip.removeCallbacks(hideTip)
+            if (dotTip.visibility == View.VISIBLE) dotTip.visibility = View.GONE
+            else { dotTip.visibility = View.VISIBLE; dotTip.postDelayed(hideTip, 3000) }
+        }
+        dotTip.setOnClickListener { dotTip.visibility = View.GONE }
+        setContentView(overlay)
 
         connectBtn.setOnClickListener {
             if (ConnectionService.state.value.running) {
@@ -125,11 +171,12 @@ class MainActivity : AppCompatActivity() {
                     code.visibility = if (code.text.isNullOrEmpty()) View.GONE else View.VISIBLE
                     val active = listOfNotNull(
                         s.camera?.let { "● ${kindLabel(it).uppercase()} ATIVA" },
-                        if (s.mic) "● MICROFONE ATIVO" else null,
-                        if (s.screen) "● TELA SENDO COMPARTILHADA" else null
+                        if (s.mic) "● MICROFONE ATIVO" else null
                     )
                     indicator.text = active.joinToString("\n")
                     indicator.visibility = if (active.isEmpty()) View.GONE else View.VISIBLE
+                    dot.visibility = if (s.screen) View.VISIBLE else View.GONE
+                    if (!s.screen) { dotTip.removeCallbacks(hideTip); dotTip.visibility = View.GONE }
                     stopCam.visibility = if (s.camera != null) View.VISIBLE else View.GONE
                     stopMic.visibility = if (s.mic) View.VISIBLE else View.GONE
                     stopScreen.visibility = if (s.screen) View.VISIBLE else View.GONE
