@@ -1,5 +1,6 @@
 package com.rac.remoteaccess
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.LifecycleService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -26,7 +28,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-data class AccessRequest(val id: String, val kind: String) // kind: front | back | mic
+data class AccessRequest(val id: String, val kind: String) // kind: front | back | mic | screen
 
 data class UiState(
     val running: Boolean = false,
@@ -35,17 +37,19 @@ data class UiState(
     val pairCode: String? = null,
     val camera: String? = null,
     val mic: Boolean = false,
+    val screen: Boolean = false,
     val pending: AccessRequest? = null,
     val log: List<String> = emptyList(),
 )
 
 fun kindLabel(k: String?) = when (k) {
-    "front" -> "câmera frontal"; "back" -> "câmera traseira"; "mic" -> "microfone"; else -> k ?: ""
+    "front" -> "câmera frontal"; "back" -> "câmera traseira"; "mic" -> "microfone"; "screen" -> "tela"; else -> k ?: ""
 }
 
 /**
- * Mantém a conexão criptografada (wss/TLS) com o servidor e controla câmera/microfone.
- * Nada é capturado sem que o proprietário toque em "Permitir" na ConsentActivity.
+ * Mantém a conexão criptografada (wss/TLS) com o servidor e controla câmera, microfone e tela.
+ * Nada é capturado sem que o proprietário toque em "Permitir" na ConsentActivity
+ * (e, para a tela, também no diálogo oficial do Android do MediaProjection).
  */
 class ConnectionService : LifecycleService() {
 
@@ -56,17 +60,28 @@ class ConnectionService : LifecycleService() {
         const val ACTION_DENY = "rac.DENY"
         const val ACTION_STOP_CAMERA = "rac.STOP_CAMERA"
         const val ACTION_STOP_MIC = "rac.STOP_MIC"
+        const val ACTION_STOP_SCREEN = "rac.STOP_SCREEN"
         const val EXTRA_REQ = "req"
+        const val EXTRA_PROJ_CODE = "projCode"
+        const val EXTRA_PROJ_DATA = "projData"
         private const val CH_STATUS = "status"
         private const val CH_REQ = "requests"
         private const val NOTIF_STATUS = 1
         private const val NOTIF_REQ = 2
+        private const val GRACE_MS = 30_000L
 
         val state = MutableStateFlow(UiState())
 
         fun send(ctx: Context, action: String, reqId: String? = null) {
             val i = Intent(ctx, ConnectionService::class.java).setAction(action)
             if (reqId != null) i.putExtra(EXTRA_REQ, reqId)
+            ctx.startService(i)
+        }
+
+        /** Aceite de compartilhamento de tela: leva o resultado do diálogo oficial do Android. */
+        fun acceptScreen(ctx: Context, reqId: String, resultCode: Int, data: Intent) {
+            val i = Intent(ctx, ConnectionService::class.java).setAction(ACTION_ACCEPT)
+                .putExtra(EXTRA_REQ, reqId).putExtra(EXTRA_PROJ_CODE, resultCode).putExtra(EXTRA_PROJ_DATA, data)
             ctx.startService(i)
         }
     }
@@ -79,8 +94,15 @@ class ConnectionService : LifecycleService() {
     private var retry = 0
     private var rtcCam: RtcStream? = null
     private var rtcMic: RtcStream? = null
+    private var rtcScreen: RtcStream? = null
     private var iceServers = Rtc.iceServers(null)
     private val nm by lazy { getSystemService(NotificationManager::class.java) }
+    private val graceStop = Runnable {
+        if (!state.value.connected) {
+            log("Sem conexão por 30 s — capturas encerradas por segurança.")
+            stopCamera(null); stopMic(null); stopScreen(null)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -97,13 +119,17 @@ class ConnectionService : LifecycleService() {
                 state.update { it.copy(running = true) }
                 wantConnected = true
                 retry = 0
-                connect()
+                if (ws == null) connect()
             }
             ACTION_DISCONNECT -> shutdown()
-            ACTION_ACCEPT -> intent.getStringExtra(EXTRA_REQ)?.let { accept(it) }
+            ACTION_ACCEPT -> intent.getStringExtra(EXTRA_REQ)?.let { id ->
+                val data = IntentCompat.getParcelableExtra(intent, EXTRA_PROJ_DATA, Intent::class.java)
+                accept(id, intent.getIntExtra(EXTRA_PROJ_CODE, Activity.RESULT_CANCELED), data)
+            }
             ACTION_DENY -> intent.getStringExtra(EXTRA_REQ)?.let { deny(it) }
             ACTION_STOP_CAMERA -> stopCamera("device")
             ACTION_STOP_MIC -> stopMic("device")
+            ACTION_STOP_SCREEN -> stopScreen("device")
             null -> stopSelf()
         }
         return START_NOT_STICKY
@@ -142,14 +168,18 @@ class ConnectionService : LifecycleService() {
         log("Conectando a $base …")
     }
 
+    private fun anyCapture() = state.value.let { it.camera != null || it.mic || it.screen }
+
     private fun onDropped(msg: String) {
         ws = null
-        stopCamera(null); stopMic(null) // sem conexão, nenhuma captura continua
         clearPending()
         state.update { it.copy(connected = false) }
         log(msg)
+        // A mídia é P2P e pode seguir; se a sinalização não voltar em 30 s, para tudo.
+        main.removeCallbacks(graceStop)
+        if (anyCapture()) main.postDelayed(graceStop, GRACE_MS)
         if (wantConnected) {
-            val delay = minOf(30_000L, 1000L shl minOf(retry++, 5))
+            val delay = minOf(15_000L, 1000L shl minOf(retry++, 4))
             main.postDelayed({ if (wantConnected && ws == null) connect() }, delay)
         }
     }
@@ -165,6 +195,8 @@ class ConnectionService : LifecycleService() {
                 val paired = m.optBoolean("paired")
                 val code = if (m.isNull("pairCode")) null else m.optString("pairCode")
                 state.update { it.copy(connected = true, paired = paired, pairCode = code) }
+                main.removeCallbacks(graceStop)
+                if (anyCapture()) sendState() // reconectou: informa o que segue ativo
                 log(if (paired) "Conectado (pareado)." else "Conectado. Código de pareamento: $code")
             }
             "paired" -> {
@@ -186,11 +218,13 @@ class ConnectionService : LifecycleService() {
                 when (m.optString("stream")) {
                     "camera" -> rtcCam?.onSignal(d)
                     "mic" -> rtcMic?.onSignal(d)
+                    "screen" -> rtcScreen?.onSignal(d)
                 }
             }
             "stop" -> when (m.optString("kind")) {
                 "camera" -> stopCamera("panel")
                 "mic" -> stopMic("panel")
+                "screen" -> stopScreen("panel")
             }
             "revoked" -> {
                 log("Este aparelho foi revogado pelo painel.")
@@ -210,7 +244,7 @@ class ConnectionService : LifecycleService() {
 
     private fun sendState() {
         val s = state.value
-        sendJson(JSONObject().put("type", "state").put("camera", s.camera ?: JSONObject.NULL).put("mic", s.mic))
+        sendJson(JSONObject().put("type", "state").put("camera", s.camera ?: JSONObject.NULL).put("mic", s.mic).put("screen", s.screen))
     }
 
     // ---------------- Consentimento ----------------
@@ -220,10 +254,11 @@ class ConnectionService : LifecycleService() {
             .putExtra(EXTRA_REQ, req.id)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pi = PendingIntent.getActivity(this, 10, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val what = if (req.kind == "screen") "ver a tela deste celular" else "acesso à ${kindLabel(req.kind)}"
         val n = NotificationCompat.Builder(this, CH_REQ)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentTitle("Solicitação de acesso")
-            .setContentText("O painel pede acesso à ${kindLabel(req.kind)}. Toque para responder.")
+            .setContentText("O painel pede $what. Toque para responder.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setContentIntent(pi)
@@ -238,12 +273,17 @@ class ConnectionService : LifecycleService() {
         nm.cancel(NOTIF_REQ)
     }
 
-    private fun accept(reqId: String) {
+    private fun accept(reqId: String, projCode: Int, projData: Intent?) {
         val req = state.value.pending?.takeIf { it.id == reqId } ?: return
+        if (req.kind == "screen" && (projCode != Activity.RESULT_OK || projData == null)) { deny(reqId); return }
         clearPending()
         sendJson(consent(req.id, true))
         log("Você PERMITIU ${kindLabel(req.kind)}.")
-        if (req.kind == "mic") startMic() else startCamera(req.kind)
+        when (req.kind) {
+            "mic" -> startMic()
+            "screen" -> startScreen(projData!!)
+            else -> startCamera(req.kind)
+        }
     }
 
     private fun deny(reqId: String) {
@@ -303,9 +343,36 @@ class ConnectionService : LifecycleService() {
         log("Microfone interrompido.")
     }
 
+    private fun startScreen(projData: Intent) {
+        rtcScreen?.stop(); rtcScreen = null
+        state.update { it.copy(screen = true) }
+        // Android 14+: o serviço precisa estar em primeiro plano com o tipo mediaProjection ANTES de obter a projeção
+        goForeground()
+        sendState()
+        try {
+            rtcScreen = RtcStream(this, "screen", iceServers, { signalOut("screen", it) }, {
+                log("Conexão da tela falhou (rede bloqueou; configure TURN)."); stopScreen("device")
+            }, projData) { main.post { if (state.value.screen) { log("O Android encerrou o compartilhamento de tela."); stopScreen("device") } } }
+                .also { it.offer() }
+        } catch (e: Throwable) {
+            log("Erro ao compartilhar a tela: ${e.message}"); stopScreen("device")
+        }
+    }
+
+    private fun stopScreen(by: String?) {
+        if (!state.value.screen) return
+        rtcScreen?.stop(); rtcScreen = null
+        state.update { it.copy(screen = false) }
+        goForeground()
+        sendState()
+        if (by != null) sendJson(JSONObject().put("type", "stopped").put("kind", "screen").put("by", by))
+        log("Compartilhamento de tela encerrado.")
+    }
+
     private fun shutdown() {
         wantConnected = false
-        stopCamera("device"); stopMic("device")
+        main.removeCallbacks(graceStop)
+        stopCamera("device"); stopMic("device"); stopScreen("device")
         clearPending()
         ws?.close(1000, "bye"); ws = null
         state.update { it.copy(running = false, connected = false) }
@@ -321,6 +388,7 @@ class ConnectionService : LifecycleService() {
         if (Build.VERSION.SDK_INT >= 34) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         if (state.value.camera != null) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         if (state.value.mic) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (state.value.screen) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         return t
     }
 
@@ -333,7 +401,12 @@ class ConnectionService : LifecycleService() {
         val parts = mutableListOf<String>()
         s.camera?.let { parts += "🔴 ${kindLabel(it).replaceFirstChar { c -> c.uppercase() }} ATIVA" }
         if (s.mic) parts += "🎙 Microfone ATIVO"
-        val text = if (parts.isEmpty()) "Conectado ao painel — nenhuma captura ativa" else parts.joinToString(" · ")
+        if (s.screen) parts += "📱 Tela COMPARTILHADA"
+        val text = when {
+            parts.isNotEmpty() -> parts.joinToString(" · ")
+            s.connected -> "Conectado ao painel — nenhuma captura ativa"
+            else -> "Conectando ao painel…"
+        }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = NotificationCompat.Builder(this, CH_STATUS)
             .setSmallIcon(if (parts.isEmpty()) android.R.drawable.stat_sys_upload_done else android.R.drawable.ic_menu_camera)
@@ -345,6 +418,7 @@ class ConnectionService : LifecycleService() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         if (s.camera != null) b.addAction(0, "Parar câmera", svc(ACTION_STOP_CAMERA, 1))
         if (s.mic) b.addAction(0, "Parar microfone", svc(ACTION_STOP_MIC, 2))
+        if (s.screen) b.addAction(0, "Parar tela", svc(ACTION_STOP_SCREEN, 4))
         b.addAction(0, "Desconectar", svc(ACTION_DISCONNECT, 3))
         return b.build()
     }
@@ -361,9 +435,10 @@ class ConnectionService : LifecycleService() {
 
     override fun onDestroy() {
         wantConnected = false
-        rtcCam?.stop(); rtcMic?.stop()
+        main.removeCallbacks(graceStop)
+        rtcCam?.stop(); rtcMic?.stop(); rtcScreen?.stop()
         ws?.close(1000, null)
-        state.update { it.copy(running = false, connected = false, camera = null, mic = false, pending = null) }
+        state.update { it.copy(running = false, connected = false, camera = null, mic = false, screen = false, pending = null) }
         super.onDestroy()
     }
 }

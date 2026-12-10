@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
@@ -39,10 +40,10 @@
         <service
             android:name=".ConnectionService"
             android:exported="false"
-            android:foregroundServiceType="specialUse|camera|microphone">
+            android:foregroundServiceType="specialUse|camera|microphone|mediaProjection">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Conexão com painel de gerenciamento remoto autorizado pelo proprietário; câmera e microfone só após aceite explícito." />
+                android:value="Conexão com painel de gerenciamento remoto autorizado pelo proprietário; câmera, microfone e tela só após aceite explícito." />
         </service>
     </application>
 </manifest>

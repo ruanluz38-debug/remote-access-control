@@ -3,7 +3,7 @@ name: Android release
 on:
   push:
     branches: [main]
-    paths: ['android/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'server/**', 'panel/**', 'tests/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
@@ -67,33 +67,58 @@ jobs:
   test:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      E2E_DIR: ${{ github.workspace }}/out
+      ADMIN_PASSWORD: e2e-teste-123
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: release
           path: out
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Subir servidor de sinalização de teste + túnel wss
+        run: |
+          (cd server && npm install --silent)
+          (cd server && DATA_FILE=/tmp/e2e-data.json nohup node server.js > "$E2E_DIR/servidor.log" 2>&1 &)
+          curl -sL -o /usr/local/bin/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /usr/local/bin/cloudflared
+          nohup cloudflared tunnel --no-autoupdate --url http://localhost:8080 > /tmp/tunnel.log 2>&1 &
+          for i in $(seq 1 60); do URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log | head -1); [ -n "$URL" ] && break; sleep 1; done
+          for i in $(seq 1 60); do curl -sf "$URL/health" >/dev/null && break; sleep 2; done
+          echo "DEVICE_WSS=${URL/https/wss}" >> "$GITHUB_ENV"
+          echo "Túnel: $URL"
+
+      - name: Abrir painel num Chrome real (aguarda o celular)
+        run: |
+          (cd panel && nohup python3 -m http.server 5000 > /dev/null 2>&1 &)
+          (cd tests/e2e && npm init -y >/dev/null && npm install --silent puppeteer@23)
+          PANEL_URL="http://localhost:5000/?server=http://localhost:8080" nohup node tests/e2e/panel.js > "$E2E_DIR/painel.log" 2>&1 &
 
       - name: Habilitar KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
 
-      - name: Instalar e abrir no emulador Android 14
+      - name: Celular (emulador Android 14) compartilha a tela com o painel
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: |
-            adb install -r out/RemoteAccessControl.apk && echo "INSTALL_OK" > out/teste.txt
-            adb shell pm grant com.rac.remoteaccess android.permission.POST_NOTIFICATIONS || true
-            adb shell am start -W -n com.rac.remoteaccess/.MainActivity >> out/teste.txt
-            sleep 8
-            adb shell pidof com.rac.remoteaccess && echo "APP_RODANDO_OK" >> out/teste.txt || echo "APP_NAO_RODANDO" >> out/teste.txt
-            adb exec-out screencap -p > out/tela.png
-            adb logcat -d -b crash > out/crash.txt || true
-            adb shell dumpsys package com.rac.remoteaccess | grep -E "versionName|versionCode" >> out/teste.txt
+          script: bash tests/e2e/run.sh && echo "APP_RODANDO_OK" > out/teste.txt || echo "FALHOU" > out/teste.txt
+
+      - name: Resultado
+        if: always()
+        run: |
+          cat out/celular.txt out/painel.log 2>/dev/null | tail -40
+          rm -f out/paircode out/requested out/streaming out/moved
+          grep -q APP_RODANDO_OK out/teste.txt
 
       - name: Publicar release e enviar arquivos ao branch builds
         if: always()
@@ -101,6 +126,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd out
+          rm -f paircode requested streaming moved
           TAG="v1.0.${{ github.run_number }}"
           if grep -q APP_RODANDO_OK teste.txt 2>/dev/null; then
             gh release create "$TAG" RemoteAccessControl.apk RemoteAccessControl.aab -R "$GITHUB_REPOSITORY" \

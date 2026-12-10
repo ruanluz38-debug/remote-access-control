@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var indicator: TextView
     private lateinit var stopCam: Button
     private lateinit var stopMic: Button
+    private lateinit var stopScreen: Button
     private lateinit var logView: TextView
 
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -83,6 +84,8 @@ class MainActivity : AppCompatActivity() {
         stopRow.addView(stopCam, LinearLayout.LayoutParams(0, -2, 1f))
         stopRow.addView(stopMic, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(stopRow)
+        stopScreen = Button(this).apply { text = "⏹ Parar compartilhamento de tela"; setOnClickListener { ConnectionService.send(this@MainActivity, ConnectionService.ACTION_STOP_SCREEN) } }
+        root.addView(stopScreen)
 
         root.addView(label("Registro"))
         logView = TextView(this).apply { typeface = Typeface.MONOSPACE; textSize = 12f }
@@ -122,12 +125,14 @@ class MainActivity : AppCompatActivity() {
                     code.visibility = if (code.text.isNullOrEmpty()) View.GONE else View.VISIBLE
                     val active = listOfNotNull(
                         s.camera?.let { "● ${kindLabel(it).uppercase()} ATIVA" },
-                        if (s.mic) "● MICROFONE ATIVO" else null
+                        if (s.mic) "● MICROFONE ATIVO" else null,
+                        if (s.screen) "● TELA SENDO COMPARTILHADA" else null
                     )
                     indicator.text = active.joinToString("\n")
                     indicator.visibility = if (active.isEmpty()) View.GONE else View.VISIBLE
                     stopCam.visibility = if (s.camera != null) View.VISIBLE else View.GONE
                     stopMic.visibility = if (s.mic) View.VISIBLE else View.GONE
+                    stopScreen.visibility = if (s.screen) View.VISIBLE else View.GONE
                     logView.text = s.log.joinToString("\n")
                 }
             }

@@ -3,11 +3,13 @@ package com.rac.remoteaccess
 import android.content.Context
 import android.os.Build
 
+const val DEFAULT_SERVER = "wss://rac-sinalizacao.onrender.com"
+
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("rac", Context.MODE_PRIVATE)
 
     var serverUrl: String
-        get() = sp.getString("url", "") ?: ""
+        get() = sp.getString("url", null) ?: DEFAULT_SERVER
         set(v) = sp.edit().putString("url", v.trim()).apply()
 
     var name: String

@@ -41,6 +41,17 @@
   #login { max-width:420px; margin:10vh auto; }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--bad); padding:10px 16px; border-radius:10px; display:none; z-index:9; max-width:90vw; }
   .hist-wrap { max-height:420px; overflow:auto; }
+  #screenSec .stage { position:relative; background:#000; border-radius:12px; overflow:hidden; display:flex; align-items:center; justify-content:center; min-height:320px; max-height:78vh; }
+  #screenSec video { max-width:100%; max-height:78vh; display:none; }
+  #screenSec.on video { display:block; }
+  #screenSec.on .ph { display:none; }
+  .ph { color:var(--mut); font-size:14px; padding:40px; text-align:center; }
+  .kv { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin:12px 0; }
+  .kv div { background:#0c0e13; border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  .kv b { display:block; font-size:11px; color:var(--mut); font-weight:500; text-transform:uppercase; letter-spacing:.04em; }
+  .kv span { font-size:14px; font-weight:600; }
+  select { background:#0c0e13; border:1px solid var(--line); color:var(--tx); border-radius:10px; padding:10px 12px; font-size:15px; }
+  .q-good { color:var(--ok); } .q-mid { color:var(--warn); } .q-bad { color:var(--bad); }
 </style>
 </head>
 <body>
@@ -71,6 +82,25 @@
         <button>Parear</button>
       </form>
     </section>
+    <section class="card" id="screenSec">
+      <h2>Tela em tempo real</h2>
+      <div class="row">
+        <select id="scrDev"><option value="">Selecione um dispositivo</option></select>
+        <button id="scrStart">📱 Solicitar tela</button>
+        <button class="danger" id="scrStop" disabled>⏹ Encerrar sessão</button>
+        <button class="ghost" id="scrFs" disabled>⛶ Tela cheia</button>
+      </div>
+      <div class="kv">
+        <div><b>Dispositivo</b><span id="scrName">—</span></div>
+        <div><b>Transmissão</b><span id="scrState">Inativa</span></div>
+        <div><b>Conexão</b><span id="scrConn">—</span></div>
+        <div><b>Qualidade</b><span id="scrQual">—</span></div>
+        <div><b>Resolução / FPS</b><span id="scrRes">—</span></div>
+        <div><b>Taxa / Latência</b><span id="scrRate">—</span></div>
+      </div>
+      <div class="stage"><div class="ph" id="scrPh">Nenhuma tela sendo compartilhada.<br>Selecione o celular e toque em “Solicitar tela”. O dono do celular precisa autorizar.</div><video id="scrVideo" autoplay playsinline muted></video></div>
+      <p class="meta" style="margin-top:10px">A tela é transmitida ao vivo e criptografada (WebRTC). Nada é gravado.</p>
+    </section>
     <section>
       <h2>Dispositivos pareados</h2>
       <div id="devices"></div>
@@ -86,7 +116,7 @@
 
 <script>
 const $ = (s) => document.querySelector(s);
-const KIND = { front: 'Câmera frontal', back: 'Câmera traseira', mic: 'Microfone', camera: 'Câmera' };
+const KIND = { front: 'Câmera frontal', back: 'Câmera traseira', mic: 'Microfone', camera: 'Câmera', screen: 'Tela' };
 const qs = new URLSearchParams(location.search);
 let server = (qs.get('server') || localStorage.getItem('rac_srv') || '').replace(/\/+$/, '');
 let session = localStorage.getItem('rac_s');
@@ -123,8 +153,7 @@ function connect() {
   let opened = false;
   ws.onopen = () => { opened = true; $('#conn').textContent = 'conectado'; $('#conn').classList.add('on'); };
   ws.onclose = () => {
-    $('#conn').textContent = 'desconectado'; $('#conn').classList.remove('on');
-    Object.keys(pcs).forEach(closePc);
+    $('#conn').textContent = 'reconectando…'; $('#conn').classList.remove('on');
     if (!opened) { localStorage.removeItem('rac_s'); session = null; return showLogin(); }
     if (session) setTimeout(connect, 2000);
   };
@@ -142,8 +171,12 @@ function connect() {
 // ---------- WebRTC (recebe; o celular é quem envia) ----------
 async function onSignal({ deviceId, stream, data }) {
   const key = deviceId + ':' + stream;
-  if (data.type === 'offer') {
-    closePc(key);
+  if (data.type === 'offer' && pcs[key] && pcs[key].signalingState !== 'closed') {
+    const pc = pcs[key];
+    await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+    const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
+    sendMsg({ type: 'signal', deviceId, stream, data: { type: 'answer', sdp: ans.sdp } });
+  } else if (data.type === 'offer') {
     const pc = new RTCPeerConnection({ iceServers });
     pcs[key] = pc;
     pc.onicecandidate = (e) => e.candidate && sendMsg({ type: 'signal', deviceId, stream, data: {
@@ -151,7 +184,11 @@ async function onSignal({ deviceId, stream, data }) {
     pc.ontrack = (e) => {
       const card = document.querySelector(`[data-id="${deviceId}"]`); if (!card) return;
       const ms = e.streams[0] || new MediaStream([e.track]);
-      if (stream === 'camera') {
+      if (stream === 'screen') {
+        const v = $('#scrVideo'); v.srcObject = ms; v.play().catch(() => {});
+        $('#screenSec').classList.add('on'); $('#scrFs').disabled = false;
+        watchScreen(key, pc);
+      } else if (stream === 'camera') {
         const v = card.querySelector('video'); v.srcObject = ms; v.play().catch(() => {});
         card.querySelector('.view').classList.add('on');
         watchStats(key, pc, card.querySelector('.stat'));
@@ -160,7 +197,14 @@ async function onSignal({ deviceId, stream, data }) {
       }
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed') toast('Conexão de mídia falhou. Configure um servidor TURN (veja o README).');
+      if (stream === 'screen') updateScreenUi();
+      clearTimeout(pc._restart);
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        // Tenta reconectar a mídia (ICE restart) sem recarregar a página
+        pc._restart = setTimeout(() => {
+          if (pcs[key] === pc && pc.connectionState !== 'connected') sendMsg({ type: 'signal', deviceId, stream, data: { type: 'restart' } });
+        }, pc.connectionState === 'failed' ? 0 : 4000);
+      }
     };
     await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
     const ans = await pc.createAnswer();
@@ -172,11 +216,12 @@ async function onSignal({ deviceId, stream, data }) {
 }
 function closePc(key) {
   const pc = pcs[key]; if (!pc) return;
-  clearInterval(pc._stats); pc.close(); delete pcs[key];
+  clearInterval(pc._stats); clearTimeout(pc._restart); pc.close(); delete pcs[key];
   const [id, stream] = key.split(':');
+  if (stream === 'screen') { $('#scrVideo').srcObject = null; $('#screenSec').classList.remove('on'); $('#scrFs').disabled = true; scrStats = {}; updateScreenUi(); return; }
   const card = document.querySelector(`[data-id="${id}"]`); if (!card) return;
   if (stream === 'camera') { card.querySelector('video').srcObject = null; card.querySelector('.view').classList.remove('on'); }
-  else card.querySelector('audio').srcObject = null;
+  else if (stream === 'mic') card.querySelector('audio').srcObject = null;
 }
 function watchStats(key, pc, el) {
   let lastBytes = 0, lastTs = 0;
@@ -191,12 +236,79 @@ function watchStats(key, pc, el) {
   }, 1000);
 }
 
+// ---------- Tela em tempo real ----------
+let devicesCache = [], scrStats = {};
+const scrSel = () => $('#scrDev').value;
+$('#scrDev').onchange = () => { localStorage.setItem('rac_scr', scrSel()); updateScreenUi(); };
+$('#scrStart').onclick = () => { if (scrSel()) sendMsg({ type: 'request', deviceId: scrSel(), kind: 'screen' }); else toast('Selecione um dispositivo'); };
+$('#scrStop').onclick = () => { if (scrSel()) sendMsg({ type: 'stop', deviceId: scrSel(), kind: 'screen' }); };
+$('#scrFs').onclick = () => { const v = $('#scrVideo'); (v.requestFullscreen || v.webkitEnterFullscreen)?.call(v); };
+
+function watchScreen(key, pc) {
+  clearInterval(pc._stats);
+  let last = null;
+  pc._stats = setInterval(async () => {
+    const st = await pc.getStats(); let vin = null, pair = null;
+    st.forEach((r) => {
+      if (r.type === 'inbound-rtp' && r.kind === 'video') vin = r;
+      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r;
+    });
+    if (!vin) return;
+    const s = { w: vin.frameWidth, h: vin.frameHeight, fps: Math.round(vin.framesPerSecond || 0), decoded: vin.framesDecoded,
+                rtt: pair?.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null, kbps: 0, loss: 0 };
+    if (last) {
+      const dt = (vin.timestamp - last.ts) / 1000;
+      s.kbps = Math.round((vin.bytesReceived - last.bytes) * 8 / 1000 / dt);
+      const lost = (vin.packetsLost - last.lost), recv = (vin.packetsReceived - last.recv);
+      s.loss = recv + lost > 0 ? Math.max(0, lost) / (recv + lost) * 100 : 0;
+    }
+    last = { ts: vin.timestamp, bytes: vin.bytesReceived, lost: vin.packetsLost, recv: vin.packetsReceived };
+    scrStats = s; window.__racScreenStats = s; updateScreenUi();
+  }, 1000);
+}
+
+function updateScreenUi() {
+  const id = scrSel(), d = devicesCache.find((x) => x.id === id), pc = pcs[id + ':screen'];
+  $('#scrName').textContent = d ? d.name + (d.online ? '' : d.reconnecting ? ' (reconectando)' : ' (offline)') : '—';
+  let state = 'Inativa';
+  if (d?.pending.includes('screen')) state = 'Aguardando autorização no celular';
+  else if (d?.state.screen && pc && scrStats.decoded) state = '🔴 Transmitindo ao vivo';
+  else if (d?.state.screen) state = 'Iniciando…';
+  $('#scrState').textContent = state;
+  const cs = pc ? pc.connectionState : null;
+  $('#scrConn').textContent = !cs ? '—' : ({ new: 'Iniciando', connecting: 'Conectando', connected: 'Conectada (criptografada)', disconnected: 'Instável — reconectando', failed: 'Falhou — tentando de novo', closed: 'Encerrada' }[cs] || cs);
+  const s = scrStats;
+  if (pc && s.w) {
+    let q = 'Boa', c = 'q-good';
+    if (s.fps < 10 || s.loss > 5 || (s.rtt ?? 0) > 400) { q = 'Ruim'; c = 'q-bad'; }
+    else if (s.fps < 20 || s.loss > 1 || (s.rtt ?? 0) > 200) { q = 'Média'; c = 'q-mid'; }
+    $('#scrQual').innerHTML = `<span class="${c}">${q}</span>`;
+    $('#scrRes').textContent = `${s.w}×${s.h} · ${s.fps} fps`;
+    $('#scrRate').textContent = `${s.kbps} kbps · ${s.rtt ?? '?'} ms · perda ${s.loss.toFixed(1)}%`;
+  } else { $('#scrQual').textContent = '—'; $('#scrRes').textContent = '—'; $('#scrRate').textContent = '—'; }
+  $('#scrStart').disabled = !d || !d.online || d.pending.length > 0 || d.state.screen;
+  $('#scrStop').disabled = !d || !d.state.screen;
+}
+
+function renderScreenSelect(list) {
+  devicesCache = list;
+  const sel = $('#scrDev'), cur = sel.value || localStorage.getItem('rac_scr') || '';
+  sel.innerHTML = '<option value="">Selecione um dispositivo</option>' + list.map((d) => `<option value="${d.id}">${esc(d.name)}${d.online ? '' : ' (offline)'}</option>`).join('');
+  if (list.some((d) => d.id === cur)) sel.value = cur; else if (list.length === 1) sel.value = list[0].id;
+  // Se a tela de outro aparelho começar, mostra ela
+  const active = list.find((d) => d.state.screen && pcs[d.id + ':screen']);
+  if (active && !list.find((d) => d.id === sel.value)?.state.screen) sel.value = active.id;
+  for (const d of list) if (!d.state.screen) closePc(d.id + ':screen');
+  updateScreenUi();
+}
+
 // ---------- UI ----------
 function renderDevices(list) {
+  renderScreenSelect(list);
   const box = $('#devices');
   $('#empty').style.display = list.length ? 'none' : 'block';
   const ids = new Set(list.map((d) => d.id));
-  [...box.children].forEach((c) => { if (!ids.has(c.dataset.id)) { closePc(c.dataset.id + ':camera'); closePc(c.dataset.id + ':mic'); c.remove(); } });
+  [...box.children].forEach((c) => { if (!ids.has(c.dataset.id)) { ['camera','mic','screen'].forEach((s) => closePc(c.dataset.id + ':' + s)); c.remove(); } });
   for (const d of list) {
     let c = box.querySelector(`[data-id="${d.id}"]`);
     if (!c) {
@@ -226,10 +338,12 @@ function renderDevices(list) {
     }
     c.querySelector('h3').textContent = d.name;
     c.querySelector('.dot').classList.toggle('on', d.online);
-    c.querySelector('.meta').textContent = d.online ? 'Online' : 'Offline — visto por último ' + (d.lastSeen ? new Date(d.lastSeen).toLocaleString('pt-BR') : '—');
+    c.querySelector('.meta').textContent = d.online ? 'Online' : d.reconnecting ? 'Conexão instável — aguardando o celular voltar' : 'Offline — visto por último ' + (d.lastSeen ? new Date(d.lastSeen).toLocaleString('pt-BR') : '—');
     const tags = [];
     if (d.state.camera) tags.push(`<span class="tag cam">● ${KIND[d.state.camera]} ATIVA</span>`);
     if (d.state.mic) tags.push(`<span class="tag mic">● Microfone ATIVO</span>`);
+    if (d.state.screen) tags.push(`<span class="tag cam">● Tela COMPARTILHADA</span>`);
+    if (d.reconnecting) tags.push(`<span class="tag wait">Reconectando…</span>`);
     d.pending.forEach((k) => tags.push(`<span class="tag wait">Aguardando autorização: ${KIND[k]}</span>`));
     c.querySelector('.live').innerHTML = tags.join('');
     const busy = !d.online || d.pending.length > 0;

@@ -1,6 +1,10 @@
 package com.rac.remoteaccess
 
 import android.Manifest
+import android.app.Activity
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
@@ -34,6 +38,19 @@ class ConsentActivity : AppCompatActivity() {
         finish()
     }
 
+    // Diálogo oficial do Android para captura de tela (MediaProjection)
+    private val projLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val id = reqId ?: return@registerForActivityResult
+        val data = r.data
+        if (r.resultCode == Activity.RESULT_OK && data != null) {
+            ConnectionService.acceptScreen(this, id, r.resultCode, data)
+        } else {
+            Toast.makeText(this, "Compartilhamento de tela não autorizado.", Toast.LENGTH_LONG).show()
+            ConnectionService.send(this, ConnectionService.ACTION_DENY, id)
+        }
+        finish()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Autorização de acesso"
@@ -46,14 +63,16 @@ class ConsentActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(pad, pad, pad, pad)
         }
         root.addView(TextView(this).apply {
-            text = if (req.kind == "mic") "🎙" else "📷"; textSize = 64f; gravity = Gravity.CENTER
+            text = when (req.kind) { "mic" -> "🎙"; "screen" -> "📱"; else -> "📷" }; textSize = 64f; gravity = Gravity.CENTER
         })
         root.addView(TextView(this).apply {
-            text = "O painel de controle está solicitando acesso à\n${kindLabel(req.kind).uppercase()}"
+            text = if (req.kind == "screen") "O painel de controle quer VER A TELA\ndeste celular ao vivo"
+                   else "O painel de controle está solicitando acesso à\n${kindLabel(req.kind).uppercase()}"
             textSize = 20f; gravity = Gravity.CENTER; setTypeface(typeface, Typeface.BOLD); setPadding(0, pad / 2, 0, pad / 2)
         })
         root.addView(TextView(this).apply {
-            text = "A transmissão só começa se você permitir. Um aviso permanente ficará visível enquanto estiver ativa e você pode interrompê-la a qualquer momento."
+            text = (if (req.kind == "screen") "Tudo o que aparecer na tela (mensagens, fotos, senhas digitadas) ficará visível para o painel. Em seguida o Android também vai pedir confirmação. " else "") +
+                "A transmissão só começa se você permitir. Um aviso permanente ficará visível enquanto estiver ativa e você pode interrompê-la a qualquer momento."
             gravity = Gravity.CENTER; setPadding(0, 0, 0, pad)
         })
         root.addView(Button(this).apply { text = "Permitir"; setOnClickListener { allow() } })
@@ -72,6 +91,14 @@ class ConsentActivity : AppCompatActivity() {
     }
 
     private fun allow() {
+        if (kind == "screen") {
+            val mpm = getSystemService(MediaProjectionManager::class.java)
+            val intent = if (Build.VERSION.SDK_INT >= 34)
+                mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            else mpm.createScreenCaptureIntent()
+            projLauncher.launch(intent)
+            return
+        }
         val perm = if (kind == "mic") Manifest.permission.RECORD_AUDIO else Manifest.permission.CAMERA
         if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
             ConnectionService.send(this, ConnectionService.ACTION_ACCEPT, reqId)

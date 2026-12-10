@@ -1,6 +1,6 @@
 // Remote Access Control — servidor de sinalização (WebRTC) + pareamento + histórico
-// A mídia (vídeo/áudio) vai direto do celular ao painel via WebRTC (DTLS-SRTP criptografado).
-// Este servidor só troca mensagens de controle, e só depois do aceite do dono do celular.
+// A mídia (câmera, microfone e tela) vai direto do celular ao painel via WebRTC (DTLS-SRTP).
+// Este servidor só troca mensagens de controle, e só depois do aceite no celular. Nada é gravado.
 'use strict';
 const express = require('express');
 const http = require('http');
@@ -15,19 +15,24 @@ const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const PANEL_ORIGIN = process.env.PANEL_ORIGIN || '*';
 const REQUEST_TIMEOUT_MS = 60_000;
 const SESSION_TTL_MS = 12 * 3600_000;
+const GRACE_MS = 30_000; // tolerância para quedas de rede (celular ou painel)
 
 if (!ADMIN_PASSWORD || ADMIN_PASSWORD.length < 8) {
   console.error('Defina a variável ADMIN_PASSWORD (mínimo 8 caracteres).');
   process.exit(1);
 }
 
-// Servidores ICE: STUN público + TURN opcional (necessário em algumas redes 4G/5G)
 const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 if (process.env.TURN_URL) {
   ICE_SERVERS.push({ urls: process.env.TURN_URL.split(','), username: process.env.TURN_USER, credential: process.env.TURN_PASS });
 }
 
-// ---------- Persistência ----------
+const KINDS = ['front', 'back', 'mic', 'screen'];
+const STREAMS = ['camera', 'mic', 'screen'];
+const streamOf = (kind) => (kind === 'mic' ? 'mic' : kind === 'screen' ? 'screen' : 'camera');
+const emptyState = () => ({ camera: null, mic: false, screen: false });
+
+// ---------- Persistência (somente aparelhos e histórico; nenhuma mídia) ----------
 let db = { devices: {}, history: [] };
 try { db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { /* primeiro uso */ }
 let saveTimer = null;
@@ -45,24 +50,30 @@ function newPairCode() {
   while (Object.values(db.devices).some((d) => d.pairCode === code));
   return code;
 }
-const streamOf = (kind) => (kind === 'mic' ? 'mic' : 'camera');
 
 // ---------- Estado em memória ----------
 const deviceSockets = new Map(); // deviceId -> ws
-const panels = new Set();
-const pending = new Map();       // requestId -> { deviceId, kind, panel, timer }
-const live = new Map();          // deviceId -> { camera, mic }
-const owners = new Map();        // `${deviceId}:${stream}` -> ws do painel que recebe a transmissão
+const deviceGrace = new Map();   // deviceId -> timer (celular caiu, aguardando reconexão)
+const panels = new Set();        // ws (cada um com .session)
+const panelGrace = new Map();    // session -> timer
+const pending = new Map();       // requestId -> { deviceId, kind, session, timer }
+const live = new Map();          // deviceId -> { camera, mic, screen }
+const owners = new Map();        // `${deviceId}:${stream}` -> session do painel autorizado
 const sessions = new Map();
 const loginFails = new Map();
 
 function send(ws, obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 function toPanels(obj) { const s = JSON.stringify(obj); for (const p of panels) if (p.readyState === 1) p.send(s); }
+function toSession(session, obj) { for (const p of panels) if (p.session === session) send(p, obj); }
+const sessionOnline = (session) => [...panels].some((p) => p.session === session && p.readyState === 1);
 
 function deviceList() {
   return Object.values(db.devices).filter((d) => d.paired).map((d) => ({
-    id: d.id, name: d.name, online: deviceSockets.has(d.id), lastSeen: d.lastSeen,
-    state: live.get(d.id) || { camera: null, mic: false },
+    id: d.id, name: d.name,
+    online: deviceSockets.has(d.id),
+    reconnecting: deviceGrace.has(d.id),
+    lastSeen: d.lastSeen,
+    state: live.get(d.id) || emptyState(),
     pending: [...pending.values()].filter((p) => p.deviceId === d.id).map((p) => p.kind),
   }));
 }
@@ -76,6 +87,8 @@ function log(ev) {
   save();
   toPanels({ type: 'history_entry', entry });
 }
+
+function dropOwners(deviceId) { for (const s of STREAMS) owners.delete(`${deviceId}:${s}`); }
 
 // ---------- HTTP ----------
 const app = express();
@@ -118,13 +131,13 @@ server.on('upgrade', (req, socket, head) => {
   if (url.pathname === '/ws/device') {
     wssDevice.handleUpgrade(req, socket, head, (ws) => onDevice(ws));
   } else if (url.pathname === '/ws/panel') {
-    const exp = sessions.get(url.searchParams.get('s'));
+    const s = url.searchParams.get('s');
+    const exp = sessions.get(s);
     if (!exp || exp < Date.now()) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
-    wssPanel.handleUpgrade(req, socket, head, (ws) => onPanel(ws));
+    wssPanel.handleUpgrade(req, socket, head, (ws) => { ws.session = s; onPanel(ws); });
   } else socket.destroy();
 });
 
-// Mantém conexões vivas atrás de proxies (Render etc.)
 setInterval(() => {
   for (const ws of [...wssDevice.clients, ...wssPanel.clients]) {
     if (ws.isAlive === false) { ws.terminate(); continue; }
@@ -153,10 +166,13 @@ function onDevice(ws) {
       const old = deviceSockets.get(id);
       if (old && old !== ws) old.close(4000, 'replaced');
       deviceSockets.set(id, ws);
+      const wasReconnecting = deviceGrace.has(id);
+      clearTimeout(deviceGrace.get(id)); deviceGrace.delete(id);
+      if (!wasReconnecting) live.set(id, emptyState());
       db.devices[id].lastSeen = Date.now();
-      live.set(id, { camera: null, mic: false });
       save();
       send(ws, { type: 'welcome', deviceId: id, token: issuedToken, paired: db.devices[id].paired, pairCode: db.devices[id].pairCode, iceServers: ICE_SERVERS });
+      if (wasReconnecting) log({ deviceId: id, event: 'reconectado' });
       pushDevices();
       return;
     }
@@ -167,20 +183,21 @@ function onDevice(ws) {
       if (!p || p.deviceId !== id) return;
       clearTimeout(p.timer); pending.delete(msg.requestId);
       if (msg.accepted) {
-        if (p.panel.readyState === 1) owners.set(`${id}:${streamOf(p.kind)}`, p.panel);
+        if (sessionOnline(p.session)) owners.set(`${id}:${streamOf(p.kind)}`, p.session);
         else send(ws, { type: 'stop', kind: streamOf(p.kind) });
       }
       log({ deviceId: id, event: msg.accepted ? 'aceito' : 'recusado', kind: p.kind });
       pushDevices();
     } else if (msg.type === 'signal') {
-      // Encaminha oferta/candidatos WebRTC apenas ao painel autorizado para esta transmissão
+      if (!STREAMS.includes(msg.stream)) return;
       const owner = owners.get(`${id}:${msg.stream}`);
-      send(owner, { type: 'signal', deviceId: id, stream: msg.stream, data: msg.data });
+      if (owner) toSession(owner, { type: 'signal', deviceId: id, stream: msg.stream, data: msg.data });
     } else if (msg.type === 'state') {
-      const st = { camera: ['front', 'back'].includes(msg.camera) ? msg.camera : null, mic: !!msg.mic };
+      const st = { camera: ['front', 'back'].includes(msg.camera) ? msg.camera : null, mic: !!msg.mic, screen: !!msg.screen };
       live.set(id, st);
       if (!st.camera) owners.delete(`${id}:camera`);
       if (!st.mic) owners.delete(`${id}:mic`);
+      if (!st.screen) owners.delete(`${id}:screen`);
       pushDevices();
     } else if (msg.type === 'stopped') {
       log({ deviceId: id, event: 'interrompido', kind: msg.kind, by: msg.by === 'panel' ? 'painel' : 'celular' });
@@ -188,28 +205,45 @@ function onDevice(ws) {
   });
   ws.on('close', () => {
     if (!id || deviceSockets.get(id) !== ws) return;
-    deviceSockets.delete(id); live.delete(id);
-    owners.delete(`${id}:camera`); owners.delete(`${id}:mic`);
+    deviceSockets.delete(id);
     if (db.devices[id]) { db.devices[id].lastSeen = Date.now(); save(); }
     for (const [rid, p] of pending) if (p.deviceId === id) { clearTimeout(p.timer); pending.delete(rid); }
+    const st = live.get(id);
+    if (st && (st.camera || st.mic || st.screen)) {
+      // A mídia é P2P e pode continuar; aguardamos o celular voltar antes de descartar a sessão.
+      deviceGrace.set(id, setTimeout(() => {
+        deviceGrace.delete(id); live.delete(id); dropOwners(id);
+        log({ deviceId: id, event: 'conexão perdida' });
+        pushDevices();
+      }, GRACE_MS));
+    } else {
+      live.delete(id); dropOwners(id);
+    }
     pushDevices();
   });
 }
 
 function onPanel(ws) {
   panels.add(ws);
+  clearTimeout(panelGrace.get(ws.session)); panelGrace.delete(ws.session);
   ws.isAlive = true; ws.on('pong', () => { ws.isAlive = true; });
   send(ws, { type: 'init', iceServers: ICE_SERVERS });
   send(ws, { type: 'devices', devices: deviceList() });
   send(ws, { type: 'history', history: db.history.slice(0, 300) });
   ws.on('close', () => {
     panels.delete(ws);
-    // Painel saiu: encerra as transmissões que ele recebia
-    for (const [key, owner] of owners) if (owner === ws) {
-      const [devId, stream] = key.split(':');
-      owners.delete(key);
-      send(deviceSockets.get(devId), { type: 'stop', kind: stream });
-    }
+    const s = ws.session;
+    if (sessionOnline(s)) return;
+    // Painel caiu: aguarda reconexão; se não voltar, encerra as transmissões que ele recebia.
+    panelGrace.set(s, setTimeout(() => {
+      panelGrace.delete(s);
+      if (sessionOnline(s)) return;
+      for (const [key, owner] of owners) if (owner === s) {
+        const [devId, stream] = key.split(':');
+        owners.delete(key);
+        send(deviceSockets.get(devId), { type: 'stop', kind: stream });
+      }
+    }, GRACE_MS));
   });
   ws.on('message', (data, isBinary) => {
     if (isBinary) return;
@@ -229,7 +263,7 @@ function onPanel(ws) {
         break;
       }
       case 'request': {
-        if (!['front', 'back', 'mic'].includes(msg.kind)) return;
+        if (!KINDS.includes(msg.kind)) return;
         if (!dev?.paired) return err('Dispositivo não pareado.');
         const sock = deviceSockets.get(dev.id);
         if (!sock) return err('Dispositivo offline.');
@@ -241,19 +275,19 @@ function onPanel(ws) {
           log({ deviceId: dev.id, event: 'expirado', kind: msg.kind });
           pushDevices();
         }, REQUEST_TIMEOUT_MS);
-        pending.set(requestId, { deviceId: dev.id, kind: msg.kind, panel: ws, timer });
+        pending.set(requestId, { deviceId: dev.id, kind: msg.kind, session: ws.session, timer });
         send(sock, { type: 'request', requestId, kind: msg.kind });
         log({ deviceId: dev.id, event: 'solicitado', kind: msg.kind });
         pushDevices();
         break;
       }
       case 'signal': {
-        if (!dev || owners.get(`${dev.id}:${msg.stream}`) !== ws) return;
+        if (!dev || !STREAMS.includes(msg.stream) || owners.get(`${dev.id}:${msg.stream}`) !== ws.session) return;
         send(deviceSockets.get(dev.id), { type: 'signal', stream: msg.stream, data: msg.data });
         break;
       }
       case 'stop': {
-        if (!dev || !['camera', 'mic'].includes(msg.kind)) return;
+        if (!dev || !STREAMS.includes(msg.kind)) return;
         send(deviceSockets.get(dev.id), { type: 'stop', kind: msg.kind });
         break;
       }
@@ -263,8 +297,8 @@ function onPanel(ws) {
         send(sock, { type: 'revoked' });
         log({ deviceId: dev.id, event: 'revogado' });
         delete db.devices[dev.id];
-        live.delete(dev.id); deviceSockets.delete(dev.id);
-        owners.delete(`${dev.id}:camera`); owners.delete(`${dev.id}:mic`);
+        live.delete(dev.id); deviceSockets.delete(dev.id); dropOwners(dev.id);
+        clearTimeout(deviceGrace.get(dev.id)); deviceGrace.delete(dev.id);
         if (sock) setTimeout(() => sock.close(4003, 'revoked'), 200);
         save(); pushDevices();
         break;

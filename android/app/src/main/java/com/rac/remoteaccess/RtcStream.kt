@@ -5,8 +5,11 @@ import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
+import android.content.Intent
+import android.media.projection.MediaProjection
 import org.webrtc.Camera2Enumerator
-import org.webrtc.CameraVideoCapturer
+import org.webrtc.ScreenCapturerAndroid
+import org.webrtc.VideoCapturer
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -79,10 +82,14 @@ class RtcStream(
     ice: List<PeerConnection.IceServer>,
     private val signal: (JSONObject) -> Unit,
     private val onFailed: () -> Unit,
+    private val projectionData: Intent? = null,
+    private val onProjectionStopped: (() -> Unit)? = null,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val factory = Rtc.factory(ctx)
-    private var capturer: CameraVideoCapturer? = null
+    private var capturer: VideoCapturer? = null
+    private val failCheck = Runnable { if (!closed && !connected) onFailed() }
+    @Volatile private var connected = false
     private var helper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var audioSource: AudioSource? = null
@@ -100,7 +107,13 @@ class RtcStream(
                     .put("sdpMid", c.sdpMid).put("sdpMLineIndex", c.sdpMLineIndex))
             }
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
-                if (s == PeerConnection.IceConnectionState.FAILED) main.post { if (!closed) onFailed() }
+                main.post {
+                    connected = s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED
+                    // Rede caiu: dá 25 s para a reconexão (ICE restart pedido pelo painel) antes de desistir
+                    if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.DISCONNECTED) {
+                        main.removeCallbacks(failCheck); main.postDelayed(failCheck, 25_000)
+                    } else if (connected) main.removeCallbacks(failCheck)
+                }
             }
             override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
             override fun onIceConnectionReceivingChange(p0: Boolean) {}
@@ -116,6 +129,27 @@ class RtcStream(
         if (kind == "mic") {
             audioSource = factory.createAudioSource(MediaConstraints())
             pc.addTransceiver(factory.createAudioTrack("rac-mic", audioSource), sendOnly)
+        } else if (kind == "screen") {
+            val data = projectionData ?: throw IllegalStateException("Autorização de tela ausente")
+            val cap = ScreenCapturerAndroid(data, object : MediaProjection.Callback() {
+                override fun onStop() { onProjectionStopped?.invoke() }
+            })
+            capturer = cap
+            helper = SurfaceTextureHelper.create("rac-screen", Rtc.egl.eglBaseContext)
+            videoSource = factory.createVideoSource(true)
+            cap.initialize(helper, ctx, videoSource!!.capturerObserver)
+            // Mantém a proporção da tela, com o lado maior em até 1280 px
+            val dm = ctx.resources.displayMetrics
+            val scale = minOf(1f, 1280f / maxOf(dm.widthPixels, dm.heightPixels))
+            val w = ((dm.widthPixels * scale).toInt() / 2) * 2
+            val h = ((dm.heightPixels * scale).toInt() / 2) * 2
+            cap.startCapture(w, h, 30)
+            val tr = pc.addTransceiver(factory.createVideoTrack("rac-screen", videoSource), sendOnly)
+            tr.sender.parameters.let { p ->
+                p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                p.encodings.forEach { it.maxBitrateBps = 3_000_000 }
+                tr.sender.parameters = p
+            }
         } else {
             val en = Camera2Enumerator(ctx)
             val name = en.deviceNames.firstOrNull { en.isFrontFacing(it) == (kind == "front") }
@@ -136,13 +170,15 @@ class RtcStream(
         }
     }
 
-    fun offer() {
+    fun offer(iceRestart: Boolean = false) {
+        val mc = MediaConstraints()
+        if (iceRestart) mc.mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
         pc.createOffer(object : SdpAdapter() {
             override fun onCreateSuccess(p0: SessionDescription) {
                 pc.setLocalDescription(SdpAdapter(), p0)
                 signal(JSONObject().put("type", "offer").put("sdp", p0.description))
             }
-        }, MediaConstraints())
+        }, mc)
     }
 
     fun onSignal(d: JSONObject) {
@@ -150,12 +186,14 @@ class RtcStream(
         when (d.optString("type")) {
             "answer" -> pc.setRemoteDescription(SdpAdapter(), SessionDescription(SessionDescription.Type.ANSWER, d.getString("sdp")))
             "candidate" -> pc.addIceCandidate(IceCandidate(d.optString("sdpMid"), d.optInt("sdpMLineIndex"), d.getString("candidate")))
+            "restart" -> { pc.restartIce(); offer(iceRestart = true) }
         }
     }
 
     fun stop() {
         if (closed) return
         closed = true
+        main.removeCallbacks(failCheck)
         try { capturer?.stopCapture() } catch (_: Throwable) {}
         pc.dispose()
         videoSource?.dispose()
