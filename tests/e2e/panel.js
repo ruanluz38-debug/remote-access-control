@@ -41,7 +41,7 @@ async function waitFile(n, ms) { const end = Date.now() + ms; while (Date.now() 
     out('requested', '1');
     step('tela solicitada');
 
-    await page.waitForFunction(() => (window.__racScreenStats?.decoded || 0) > 30 && document.querySelector('#scrVideo').videoWidth > 0, { timeout: 120000, polling: 500 });
+    await page.waitForFunction(() => (window.__racScreenStats?.decoded || 0) > 0 && document.querySelector('#scrVideo').videoWidth > 0, { timeout: 120000, polling: 500 });
     await sleep(6000); // deixa estabilizar para medir
     const info = await page.evaluate(() => ({
       stats: window.__racScreenStats,
@@ -54,10 +54,12 @@ async function waitFile(n, ms) { const end = Date.now() + ms; while (Date.now() 
     out('streaming', '1');
 
     // Ver se a imagem muda (atualização contínua): espera o emulador mexer na tela
+    const d1 = info.stats.decoded;
     await waitFile('moved', 60000);
     await sleep(3000);
     const d2 = await page.evaluate(() => window.__racScreenStats.decoded);
-    result.framesAfterMove = d2;
+    result.framesBeforeMove = d1; result.framesAfterMove = d2;
+    if (!(d2 > d1)) throw new Error(`A imagem não foi atualizada após mexer na tela (${d1} -> ${d2})`);
     await (await page.$('#screenSec')).screenshot({ path: f('painel-tela-2.png') });
     step('continua recebendo: quadros decodificados = ' + d2);
 

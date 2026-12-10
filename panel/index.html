@@ -279,11 +279,12 @@ function updateScreenUi() {
   $('#scrConn').textContent = !cs ? '—' : ({ new: 'Iniciando', connecting: 'Conectando', connected: 'Conectada (criptografada)', disconnected: 'Instável — reconectando', failed: 'Falhou — tentando de novo', closed: 'Encerrada' }[cs] || cs);
   const s = scrStats;
   if (pc && s.w) {
+    // A tela só envia quadros quando algo muda; por isso a qualidade é medida por perda e latência
     let q = 'Boa', c = 'q-good';
-    if (s.fps < 10 || s.loss > 5 || (s.rtt ?? 0) > 400) { q = 'Ruim'; c = 'q-bad'; }
-    else if (s.fps < 20 || s.loss > 1 || (s.rtt ?? 0) > 200) { q = 'Média'; c = 'q-mid'; }
+    if (s.loss > 5 || (s.rtt ?? 0) > 400 || pc.connectionState !== 'connected') { q = 'Ruim'; c = 'q-bad'; }
+    else if (s.loss > 1 || (s.rtt ?? 0) > 200) { q = 'Média'; c = 'q-mid'; }
     $('#scrQual').innerHTML = `<span class="${c}">${q}</span>`;
-    $('#scrRes').textContent = `${s.w}×${s.h} · ${s.fps} fps`;
+    $('#scrRes').textContent = `${s.w}×${s.h} · ` + (s.fps ? `${s.fps} fps` : 'tela parada');
     $('#scrRate').textContent = `${s.kbps} kbps · ${s.rtt ?? '?'} ms · perda ${s.loss.toFixed(1)}%`;
   } else { $('#scrQual').textContent = '—'; $('#scrRes').textContent = '—'; $('#scrRate').textContent = '—'; }
   $('#scrStart').disabled = !d || !d.online || d.pending.length > 0 || d.state.screen;
