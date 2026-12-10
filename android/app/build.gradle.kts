@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,11 +8,11 @@ plugins {
 // Assinatura de release: lida de variáveis de ambiente (GitHub Actions) ou de keystore.properties local.
 val ksFile = System.getenv("RAC_KEYSTORE_FILE")
     ?: rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f ->
-        java.util.Properties().apply { f.inputStream().use { load(it) } }.getProperty("storeFile")
+        Properties().apply { f.inputStream().use { load(it) } }.getProperty("storeFile")
     }
 val ksPass = System.getenv("RAC_KEYSTORE_PASSWORD")
     ?: rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f ->
-        java.util.Properties().apply { f.inputStream().use { load(it) } }.getProperty("storePassword")
+        Properties().apply { f.inputStream().use { load(it) } }.getProperty("storePassword")
     }
 
 android {
